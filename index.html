@@ -35,21 +35,22 @@ const EVIDENCE = {
 //  조사 원문 항목: 콘센트, 분위기·소음, 평균 가격, 핵심 특징
 //  noise(0~2), chat(대화 소음 0~10), power(0~10)는 조사 설명을 앱 점수로 옮긴 값입니다.
 //  (예: '조용함'→noise 0, '북적북적·대화 많음'→noise 2) 현장 측정값으로 바꾸면 더 정확해져요.
+//  crowd(혼잡도 0~10): 조사 설명을 환산한 값 (조용함·한산 2~3, 무난 5, 다소 시끄러움 7, 북적북적 9). 현장 관찰로 바꾸면 더 정확해져요.
 //  조사하지 않은 항목(와이파이, 음악 종류 일부)은 추정하지 않고 콘센트 값/‘정보 없음’으로 처리했습니다.
 const CAFES = [
-  { name: "스몰굿커피 (부경대점)", area: "부경대", outlet: true, noiseText: "조용함 · 잔잔한 음악", price: "4,000 ~ 5,000원",
+  { name: "스몰굿커피 (부경대점)", crowd: 2, area: "부경대", outlet: true, noiseText: "조용함 · 잔잔한 음악", price: "4,000 ~ 5,000원",
     feature: "차분한 분위기, 혼자 집중하기 좋음", situation: "개인 집중형",
     noise: 0, chat: 2, music: "calm", power: 9, wifi: 9, desk: 5, stay: 8, tags: ["혼자 집중", "콘센트 O"] },
-  { name: "카공족 (경성대부경대점)", area: "경성대·부경대", outlet: true, noiseText: "조용함 · 소규모 대화 가능", price: "5,900원 (24시간)",
+  { name: "카공족 (경성대부경대점)", crowd: 3, area: "경성대·부경대", outlet: true, noiseText: "조용함 · 소규모 대화 가능", price: "5,900원 (24시간)",
     feature: "스터디 카페형, 커피 무제한으로 최고 가성비", situation: "개인 집중형",
     noise: 0, chat: 3, music: "unknown", power: 10, wifi: 10, desk: 8, stay: 10, tags: ["24시간", "커피 무제한", "콘센트 O"] },
-  { name: "파스쿠찌 (부산경성대점)", area: "경성대", outlet: true, noiseText: "북적북적함 · 대화 많음", price: "5,000 ~ 8,000원",
+  { name: "파스쿠찌 (부산경성대점)", crowd: 9, area: "경성대", outlet: true, noiseText: "북적북적함 · 대화 많음", price: "5,000 ~ 8,000원",
     feature: "넓고 활기찬 분위기, 팀플 회의에 적합", situation: "팀플·백색소음형",
     noise: 2, chat: 8, music: "unknown", power: 8, wifi: 8, desk: 9, stay: 6, tags: ["팀플", "넓음", "콘센트 O"] },
-  { name: "메가커피 (부경대쪽문점)", area: "부경대 쪽문", outlet: true, noiseText: "다소 시끄러운 BGM", price: "2,000 ~ 4,000원",
+  { name: "메가커피 (부경대쪽문점)", crowd: 7, area: "부경대 쪽문", outlet: true, noiseText: "다소 시끄러운 BGM", price: "2,000 ~ 4,000원",
     feature: "좌석 다수, 저렴한 가격으로 장기 체류 유리", situation: "팀플·백색소음형",
     noise: 2, chat: 6, music: "loud", power: 8, wifi: 8, desk: 6, stay: 9, tags: ["저렴", "좌석 많음", "콘센트 O"] },
-  { name: "히얼이즈커피 (부경대점)", area: "부경대 쪽문", outlet: false, noiseText: "무난함", price: "3,000 ~ 4,000원",
+  { name: "히얼이즈커피 (부경대점)", crowd: 5, area: "부경대 쪽문", outlet: false, noiseText: "무난함", price: "3,000 ~ 4,000원",
     feature: "쪽문 바로 앞 위치, 공강 시간 활용 최적", situation: "단기·공강 활용형",
     noise: 1, chat: 4, music: "unknown", power: 1, wifi: 1, desk: 4, stay: 3, tags: ["쪽문 앞", "콘센트 X"] },
 ];
@@ -60,46 +61,55 @@ const INSIGHTS = [
   { h: "가격과 정숙성은 비례하지 않음", p: "가격이 가장 높은 대형 프랜차이즈(파스쿠찌)보다 중저가·정액제 카페(스몰굿커피, 카공족)가 오히려 조용해 학습 몰입에 유리해요." },
 ];
 
+// 상황별 추천: fit이 가장 높은 카페를 해당 상황의 추천으로 보여줍니다. (조사한 카페 속성 기준)
+// first: 사용자가 고른 공부 유형이 이 값이면 이 상황을 맨 위에 보여줍니다.
+const SCENARIOS = [
+  { id: "power", first: "laptop", title: "콘센트가 필요하고 장시간 할 거라면",
+    fit: c => c.outlet ? c.power + c.stay : -99 },
+  { id: "quiet", first: "deep", title: "짧은 시간 조용히 공부하고 싶다면",
+    fit: c => 10 - c.chat - c.noise * 2 },
+  { id: "gap", first: "light", title: "공강에 잠깐, 학교 앞에서 가볍게 하려면",
+    fit: c => (c.situation === "단기·공강 활용형" ? 10 : 0) + (c.tags.includes("쪽문 앞") ? 3 : 0) },
+];
+
 const $ = s => document.querySelector(s);
 const root = $("#app");
 const ans = {};
 
 // 질문: 성향 → 공부 유형 → 선호 소음(3단계) → 노트북 → 체류시간
 const QUESTIONS = [
-  { key: "type", q: "나는 어떤 성향에 더 가깝나요?", options: [
-    { t: "내향적 (혼자 있을 때 에너지가 충전돼요)", v: "introvert" },
-    { t: "외향적 (사람들 속에서 에너지가 나요)", v: "extrovert" } ] },
-  { key: "task", q: "오늘 하려는 공부는?", options: [
-    { t: "집중 암기·독해 (깊은 집중이 필요해요)", v: "deep" },
-    { t: "가벼운 과제·노트북 작업", v: "light" } ] },
-  { key: "pref", q: "선호하는 주변 소리 정도는?", options: [
-    { t: "완전 정숙", v: 0 },
-    { t: "잔잔한 음악·백색소음", v: 1 },
-    { t: "대화·활동 소리가 있어도 OK", v: 2 } ] },
-  { key: "laptop", q: "노트북·충전기를 쓰나요?", options: [
-    { t: "네, 콘센트·와이파이가 필요해요", v: true },
-    { t: "거의 안 써요", v: false } ] },
-  { key: "stay", q: "한 번 가면 얼마나 머무르나요?", options: [
-    { t: "1~2시간", v: 0 }, { t: "3~4시간", v: 1 }, { t: "5시간 이상", v: 2 } ] },
+  { key: "type", q: "나는 내향형인가요, 외향형인가요?", options: [
+    { t: "내향형", v: "introvert" },
+    { t: "외향형", v: "extrovert" } ] },
+  { key: "mode", q: "몇 명이서 공부하나요?", options: [
+    { t: "1명", v: "solo" },
+    { t: "2~3명", v: "small" },
+    { t: "4명 이상", v: "large" } ] },
+  { key: "together", q: "개인 업무인가요, 팀활동인가요?", options: [
+    { t: "개인 업무 (자리만 같이 앉고 각자 해요)", v: "parallel" },
+    { t: "팀활동 (같은 것을 함께 해요)", v: "together" } ] }
 ];
 
 let step = 0;
-function start(){ step = 0; renderQ(); }
+// 1명이면 '개인 업무 / 팀활동' 질문은 생략 (혼자라서 개인 업무)
+const skipped = i => QUESTIONS[i].key==="together" && ans.mode==="solo";
+function start(){ Object.keys(ans).forEach(k=>delete ans[k]); step = 0; renderQ(); }
 
 function renderQ(){
   const Q = QUESTIONS[step];
   root.innerHTML = `
-    <div class="bar"><i style="width:${(step/QUESTIONS.length)*100}%"></i></div>
-    <p class="sub">${step+1} / ${QUESTIONS.length}</p>
+    <div class="bar"><i style="width:${Math.min(90,(step+1)*25)}%"></i></div>
+    <p class="sub">질문 ${step+1-QUESTIONS.slice(0,step).filter((_,k)=>skipped(k)).length}</p>
     <div class="card"><h2>${Q.q}</h2>
       ${Q.options.map((o,i)=>`<button class="opt" data-i="${i}">${o.t}</button>`).join("")}
     </div>
     ${step>0?'<button class="ghost" id="back">← 이전</button>':""}`;
   root.querySelectorAll(".opt").forEach(b=>b.onclick=()=>{
     ans[Q.key]=Q.options[+b.dataset.i].v;
-    step++; step<QUESTIONS.length?renderQ():renderResult();
+    step++; while(step<QUESTIONS.length && skipped(step)) step++;
+    step<QUESTIONS.length?renderQ():renderResult();
   });
-  const back=$("#back"); if(back) back.onclick=()=>{step--;renderQ();};
+  const back=$("#back"); if(back) back.onclick=()=>{step--; while(step>0 && skipped(step)) step--; renderQ();};
 }
 
 // 목표 소음 단계 계산 (실험 결과 반영)
@@ -107,21 +117,33 @@ function renderQ(){
 //  - 집중 암기·독해면 외향도 조용한 쪽으로 이동
 //  - 본인이 고른 선호와 평균
 function targetLevel(a){
-  let base = a.type==="introvert" ? 0 : 1;
-  if(a.task==="deep") base = Math.max(0, base-0.5);
-  else if(a.type==="introvert") base += 0.5;
-  return (base + a.pref) / 2;
+  // 성향은 소음 목표가 아니라 '혼잡도 가감점'(crowdAdj)으로만 반영합니다.
+  return a.task==="deep" ? 0 : 0.5;
+}
+
+// 외향/내향 성향에 따른 혼잡도 가감점 (혼잡도 crowd: 0 한산 ~ 10 붐빔)
+//  내향형: 한산할수록 가점, 붐빌수록 감점 (-15 ~ +15)
+//  외향형: 적당한 활기(5)를 가장 선호 → 너무 한산해도 너무 붐벼도 가점이 줄어듦 (약 -4.5 ~ +8)
+function crowdAdj(c, type){
+  return type==="introvert"
+    ? Math.round((5 - c.crowd) * 3)
+    : Math.round(8 - 2.5 * Math.abs(c.crowd - 5));
+}
+function crowdLabel(c){ return c.crowd<=3 ? "한산" : c.crowd<=6 ? "보통" : "붐빔"; }
+function crowdNote(c, type){
+  const v = crowdAdj(c, type);
+  return `혼잡도 ${c.crowd}/10 (${crowdLabel(c)}) · ${TYPE_LABEL[type]} ${v>=0?"가점 +":"감점 "}${v}점`;
 }
 
 function score(c,a){
-  const intro = a.type==="introvert", deep = a.task==="deep";
+  const deep = a.task==="deep";
+  const laptop = a.task==="laptop";
   let s = 100;
   s -= 28 * Math.abs(c.noise - targetLevel(a));          // 소음 단계 차이
-  s -= c.chat * (intro ? 3 : 2) * (deep ? 1.2 : 1);       // 대화 소음은 내향·외향 모두 감점
-  if(c.music==="lyrics"||c.music==="loud") s -= (intro ? 8 : 4) + (deep ? 4 : 0); // 가사 있는 음악
-  if(a.laptop) s -= (10 - Math.min(c.power, c.wifi)) * 1.8 + (c.outlet ? 0 : 25); // 콘센트 없으면 노트북 사용 불가
-  const need = a.stay*5;                                    // 0,5,10
-  s -= Math.max(0, need - c.stay) * 1.5;
+  s -= c.chat * 2.5 * (deep ? 1.2 : 1);       // 대화 소음은 내향·외향 모두 감점
+  if(c.music==="lyrics"||c.music==="loud") s -= 6 + (deep ? 4 : 0);
+  if(laptop) s -= (10 - Math.min(c.power, c.wifi)) * 1.8 + (c.outlet ? 0 : 25); // 콘센트 없으면 노트북 사용 불가
+  s += crowdAdj(c, a.type);                                 // 성향별 혼잡도 가감점
   return Math.max(1, Math.min(99, Math.round(s)));
 }
 
@@ -130,15 +152,15 @@ function why(c,a){
   if(Math.abs(c.noise-targetLevel(a))<=0.5) r.push(`소음 단계 '${NOISE_LEVELS[c.noise]}'가 내 성향에 적합`);
   if(c.chat<=3) r.push("대화 소음이 적음");
   if(c.music==="calm"||c.music==="none"||c.music==="instrumental") r.push(MUSIC_LABEL[c.music]);
-  if(a.laptop && c.outlet) r.push("콘센트 있음");
-  if(a.laptop && !c.outlet) r.push("⚠ 콘센트 없음");
+  if((a.task==="laptop") && c.outlet) r.push("콘센트 있음");
+  if((a.task==="laptop") && !c.outlet) r.push("⚠ 콘센트 없음");
   if(a.stay===2 && c.stay>=8) r.push("장시간 이용 편함");
   return r.slice(0,4);
 }
 
 function persona(a){
   const n = a.type==="introvert" ? "내향형" : "외향형";
-  const t = a.task==="deep" ? "집중 몰입" : "가벼운 작업";
+  const t = {deep:"집중 암기", light:"가벼운 과제", laptop:"노트북 작업"}[a.task];
   const tip = a.type==="introvert"
     ? "작은 소리에도 집중이 흐트러지기 쉬워, 정숙한 환경에서 점수가 가장 높았어요."
     : a.task==="deep"
@@ -147,23 +169,73 @@ function persona(a){
   return { name:`${n} · ${t}`, tip };
 }
 
-function renderResult(){
-  const p=persona(ans);
-  const ranked=CAFES.map(c=>({c,s:score(c,ans)})).sort((x,y)=>y.s-x.s);
-  const ev = ans.type==="introvert" ? EVIDENCE.introvert : EVIDENCE.extrovert;
+const TYPE_LABEL = { introvert: "내향형", extrovert: "외향형" };
+const TASK_LABEL = { deep: "집중을 요하는 암기", light: "가벼운 과제", laptop: "노트북작업" };
+
+// 인원이 2명 이상일 때의 점수
+//  - together: 같은 것을 함께(대화 필요) → 어느 정도 소음이 있고 좌석 넓은 '팀플·백색소음형'
+//  - parallel: 자리만 같이 앉고 각자 개인공부 → 혼자 공부 점수 + 함께 앉을 좌석
+function groupScore(c, a){
+  if(a.together==="together"){
+    let s = 100;
+    s -= 28 * Math.abs(c.noise - 1.5);                          // 팀활동: 어느 정도 소음이 있는 곳
+    s -= c.chat * 2.5 * 0.3;
+    s -= (10 - c.desk) * (a.mode==="large" ? 3 : 1.5);          // 4명 이상이면 넓은 좌석이 더 중요
+    s -= (10 - Math.min(c.power, c.wifi)) * 0.8;
+    if(c.situation !== "팀플·백색소음형") s -= 15;
+    s += crowdAdj(c, a.type);                                    // 성향별 혼잡도 가감점
+    return Math.max(1, Math.min(99, Math.round(s)));
+  }
+  const base = score(c, a);                                      // 개인공부 기준(성향·공부 유형)
+  return Math.max(1, Math.min(99, Math.round(base - (10 - c.desk) * (a.mode==="large" ? 1.5 : 0.8))));
+}
+
+function renderGroupResult(){
+  ans.task = ans.task || "light";
+  const together = ans.together==="together";
+  const n = ans.mode==="large" ? "4명 이상" : "2~3명";
+  const ranked = CAFES.map(c=>({c,s:groupScore(c, ans)})).sort((x,y)=>y.s-x.s);
   root.innerHTML=`
     <div class="bar"><i style="width:100%"></i></div>
-    <div class="card"><p class="sub">당신의 공부 성향</p><h2>${p.name}</h2><p>${p.tip}</p>
-      <p class="why">📊 ${ev}<br>📊 ${EVIDENCE.chat}</p></div>
-    <h2>추천 순위 · 부경대·경성대 인근 ${ranked.length}곳</h2>
-    ${ranked.map(({c,s})=>`
-      <div class="card cafe"><div class="score">${s}%</div><div>
+    <p class="sub">${TYPE_LABEL[ans.type]} · ${n} · ${together ? "팀활동" : "개인 업무"}</p>
+    <h2>${together ? n+"이 팀활동을 한다면" : n+"이 각자 개인 업무를 한다면"}, 여기 어때요?</h2>
+    <p class="sub">${together ? "대화가 가능한 분위기와 넓은 좌석을 기준으로 골랐어요." : "각자 집중할 수 있는 분위기와 함께 앉을 좌석을 기준으로 골랐어요."}</p>
+    ${ranked.slice(0,3).map(({c,s},i)=>`<div class="card cafe"><div class="score">${s}%</div><div>
+        <p class="sub">${i===0?"⭐ 가장 추천 · ":""}${c.situation}</p>
         <strong>${c.name}</strong> <span class="sub">· ${c.area}</span><br>
-        <span class="tag">${c.situation}</span><span class="tag">${c.noiseText}</span><span class="tag">${c.price}</span>
-        ${c.tags.map(t=>`<span class="tag">${t}</span>`).join("")}
+        <span class="tag">${c.noiseText}</span><span class="tag">${c.price}</span>${c.tags.map(t=>`<span class="tag">${t}</span>`).join("")}
         <p class="why">${c.feature}</p>
-        <p class="why">✔ ${why(c,ans).join(" · ")}</p>
-      </div></div>`).join("")}
+        <p class="why">${crowdNote(c, ans.type)}</p></div></div>`).join("")}
+    <h2 style="margin-top:24px">조사 인사이트</h2>
+    ${INSIGHTS.map(i=>`<div class="card"><strong>${i.h}</strong><p class="why">${i.p}</p></div>`).join("")}
+    <button class="primary" id="retry">다시 해보기</button>
+    <p class="note">출처: 5조 「공간 환경 조사」 및 성향별 비교 실험. 점수는 조사 설명을 환산한 값입니다.</p>`;
+  $("#retry").onclick=start;
+}
+
+function renderResult(){
+  ans.task = ans.task || "light";
+  if(ans.mode==="small" || ans.mode==="large") return renderGroupResult();
+  const ranked = CAFES.map(c=>({c,s:score(c,ans)})).sort((x,y)=>y.s-x.s);
+  const scs = SCENARIOS;
+  root.innerHTML=`
+    <div class="bar"><i style="width:100%"></i></div>
+    <p class="sub">${TYPE_LABEL[ans.type]} · 1명 · 개인 업무</p>
+    <h2>이런 상황이라면, 여기 어때요?</h2>
+    ${scs.map((sc,idx)=>{
+      const list = CAFES.map(c=>({c,f:sc.fit(c)})).sort((x,y)=>y.f-x.f);
+      const top = list[0].c, others = list.slice(1,3).filter(x=>x.f>-99).map(x=>x.c.name);
+      const mine = ranked.find(r=>r.c===top).s;
+      return `<div class="card">
+        <p class="sub">${sc.title}</p>
+        <strong style="font-size:1.1rem">${top.name}</strong> <span class="sub">· ${top.area}</span><br>
+        <span class="tag">${top.noiseText}</span><span class="tag">${top.price}</span>${top.tags.map(t=>`<span class="tag">${t}</span>`).join("")}
+        <p class="why">${top.feature}</p>
+        <p class="why">${crowdNote(top, ans.type)}</p>
+        <p class="why">내 성향 맞음 ${mine}%${others.length?` · 다른 후보: ${others.join(", ")}`:""}</p>
+      </div>`}).join("")}
+    <h2 style="margin-top:24px">내 성향 기준 전체 순위</h2>
+    <div class="card">${ranked.map(({c,s},i)=>`<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0"><span>${i+1}. ${c.name}</span><strong>${s}%</strong></div>`).join("")}</div>
     <h2 style="margin-top:24px">조사 인사이트</h2>
     ${INSIGHTS.map(i=>`<div class="card"><strong>${i.h}</strong><p class="why">${i.p}</p></div>`).join("")}
     <button class="primary" id="retry">다시 해보기</button>
